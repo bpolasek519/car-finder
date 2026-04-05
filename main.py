@@ -74,7 +74,7 @@ def run(args: argparse.Namespace) -> None:
             seen_urls.add(listing.url)
             if not _domain_allowed(listing.domain, config.sources.allowed_domains):
                 continue
-            content_text = f"{msg.subject} {msg.raw_text}"
+            content_text = listing.content_text or f"{msg.subject} {msg.raw_text}"
             result = evaluate_listing(listing, config.filters, content_text)
             listings.append(
                 Listing(
