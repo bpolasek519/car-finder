@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>Label</key>
+    <string>com.car-finder.ingest</string>
+
+    <key>ProgramArguments</key>
+    <array>
+      <string>/Users/brittaniepolasek/Projects/car-finder/scripts/run.sh</string>
+    </array>
+
+    <key>StartCalendarInterval</key>
+    <array>
+      <dict>
+        <key>Hour</key><integer>8</integer>
+        <key>Minute</key><integer>0</integer>
+      </dict>
+      <dict>
+        <key>Hour</key><integer>18</integer>
+        <key>Minute</key><integer>0</integer>
+      </dict>
+    </array>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+      <key>CARFINDER_GMAIL_USER</key>
+      <string>you@gmail.com</string>
+      <key>CARFINDER_GMAIL_APP_PASSWORD</key>
+      <string>your_app_password</string>
+    </dict>
+
+    <key>StandardOutPath</key>
+    <string>/Users/brittaniepolasek/Projects/car-finder/logs/car-finder.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/brittaniepolasek/Projects/car-finder/logs/car-finder.err.log</string>
+
+    <key>RunAtLoad</key>
+    <true/>
+  </dict>
+</plist>

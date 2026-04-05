@@ -1,0 +1,25 @@
+[imap]
+host = "imap.gmail.com"
+port = 993
+label = "car-alerts"
+
+[filters]
+max_price = 40000
+min_year = 2023
+max_miles = 40000
+exterior_colors = ["white", "black"]
+interior_colors = ["beige", "tan"]
+models = [
+  "Lexus RX",
+  "Toyota Highlander",
+  "Toyota Grand Highlander",
+  "Volvo XC90",
+]
+
+[sources]
+allowed_domains = [
+  "autotrader.com",
+  "carvana.com",
+  "carmax.com",
+  "carfax.com",
+]

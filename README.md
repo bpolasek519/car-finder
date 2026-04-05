@@ -1,0 +1,70 @@
+# Car Finder (Email Alert Ingestion)
+
+This project ingests car listing alert emails (e.g. Autotrader/Carvana/CarMax/CARFAX) from a Gmail label, extracts listing URLs, and filters them against your rules.
+
+## Why email alerts
+Most large car sites prohibit scraping. Email alerts are reliable, free, and compliant while still giving timely listings.
+
+## Setup
+
+### 1) Create your Gmail label
+- Create a label called `car-alerts` (or change it in `config.toml`).
+- Set each site alert to send to this inbox.
+- Create filters in Gmail to apply the label to those alert emails.
+
+### 2) Create a Gmail App Password
+- Enable 2FA in Gmail.
+- Create an App Password for this script.
+
+Export these environment variables (add to your shell profile if you want):
+
+```bash
+export CARFINDER_GMAIL_USER="you@gmail.com"
+export CARFINDER_GMAIL_APP_PASSWORD="your_app_password"
+```
+
+### 3) Configure filters
+Edit `/Users/brittaniepolasek/Projects/car-finder/config.toml` for your models, price, miles, colors, and label.
+
+### 4) Run the CLI
+
+```bash
+python main.py run
+```
+
+Matches are printed to stdout, and all listings are stored in `data/car_finder.db`.
+
+## Scheduling (twice daily)
+Below is a macOS `launchd` setup that runs at 8:00 AM and 6:00 PM.
+
+1) Edit `/Users/brittaniepolasek/Projects/car-finder/scripts/car-finder.plist` to set your email and app password.
+2) Create a logs folder:
+
+```bash
+mkdir -p /Users/brittaniepolasek/Projects/car-finder/logs
+```
+
+3) Copy the plist into LaunchAgents:
+
+```bash
+cp /Users/brittaniepolasek/Projects/car-finder/scripts/car-finder.plist ~/Library/LaunchAgents/com.car-finder.ingest.plist
+```
+
+4) Load it:
+
+```bash
+launchctl load -w ~/Library/LaunchAgents/com.car-finder.ingest.plist
+```
+
+5) To unload:
+
+```bash
+launchctl unload -w ~/Library/LaunchAgents/com.car-finder.ingest.plist
+```
+
+## Data model
+- `emails` table stores raw email text.
+- `listings` stores extracted listing URLs and parsed attributes.
+
+## Notes
+- Parsing is heuristic; emails differ by site. You can extend `/Users/brittaniepolasek/Projects/car-finder/car_finder/parser.py` for site-specific parsing if desired.
