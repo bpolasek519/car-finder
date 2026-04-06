@@ -11,6 +11,8 @@ PRICE_RE = re.compile(r"\$\s*([0-9][0-9,]{2,})")
 MILES_RE = re.compile(r"([0-9][0-9,]{2,})\s*(miles|mi)\b", re.IGNORECASE)
 YEAR_RE = re.compile(r"\b(20[0-2][0-9])\b")
 TITLE_RE = re.compile(r"\b(20[0-2][0-9]\s+[A-Z][A-Za-z0-9&.-]*(?:\s+[A-Z0-9][A-Za-z0-9&.-]*){0,4})\b")
+CONTEXT_CHARS_BEFORE_URL = 250
+CONTEXT_CHARS_AFTER_URL = 1200
 
 
 @dataclass(frozen=True)
@@ -111,8 +113,8 @@ def parse_email(subject: str, raw_text: str) -> list[ParsedListing]:
         if url in seen_urls or not _is_listing_url(url):
             continue
         seen_urls.add(url)
-        start = max(0, match.start() - 250)
-        end = min(len(raw_text), match.end() + 250)
+        start = max(0, match.start() - CONTEXT_CHARS_BEFORE_URL)
+        end = min(len(raw_text), match.end() + CONTEXT_CHARS_AFTER_URL)
         context_text = _clean_context(raw_text[start:end])
         domain = urlparse(url).netloc.lower()
         title = _extract_title(context_text, subject)

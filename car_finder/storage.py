@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Iterable
 
@@ -144,13 +145,21 @@ def save_listings(conn: sqlite3.Connection, listings: Iterable[Listing]) -> int:
 
 
 def get_recent_matches(conn: sqlite3.Connection, limit: int = 50) -> list[sqlite3.Row]:
-    return conn.execute(
+    rows = conn.execute(
         """
         SELECT url, domain, title, price, mileage, year, email_received_at, exterior_color, interior_color, notes
         FROM listings
         WHERE matched = 1
-        ORDER BY rowid DESC
-        LIMIT ?
         """,
-        (limit,),
     ).fetchall()
+
+    def sort_key(row: sqlite3.Row) -> tuple[float, str]:
+        value = row["email_received_at"]
+        if not value:
+            return (float("-inf"), row["url"])
+        try:
+            return (parsedate_to_datetime(value).timestamp(), row["url"])
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return (float("-inf"), row["url"])
+
+    return sorted(rows, key=sort_key, reverse=True)[:limit]
