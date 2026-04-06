@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 from email.utils import parsedate_to_datetime
 import html
 import os
 from pathlib import Path
+from typing import Any
 
 try:
     from dotenv import load_dotenv
@@ -30,8 +32,9 @@ except ModuleNotFoundError:  # pragma: no cover - optional until dependencies ar
 from car_finder.config import load_config
 from car_finder.filters import evaluate_listing
 from car_finder.imap_client import fetch_messages
+from car_finder.mailer import send_email
 from car_finder.parser import parse_email
-from car_finder.storage import Listing, StoredEmail, connect, get_last_uid, get_recent_matches, init_db, save_emails, save_listings, set_last_uid
+from car_finder.storage import Listing, StoredEmail, connect, get_emailed_urls, get_last_uid, get_recent_matches, get_unsent_matches, init_db, mark_listings_emailed, save_emails, save_listings, set_last_uid
 
 
 def _env_or_raise(key: str) -> str:
@@ -94,22 +97,50 @@ def _format_email_date(value: str | None) -> str:
         return value
 
 
+def _row_value(row: Any, key: str) -> Any:
+    if isinstance(row, dict):
+        return row.get(key)
+    try:
+        return row[key]
+    except (KeyError, TypeError, IndexError):
+        return getattr(row, key)
+
+
+def _rows_from_listings(listings: list[Listing]) -> list[dict[str, Any]]:
+    return [
+        {
+            "url": listing.url,
+            "domain": listing.domain,
+            "title": listing.title,
+            "price": listing.price,
+            "mileage": listing.mileage,
+            "year": listing.year,
+            "email_received_at": listing.email_received_at,
+            "image_url": listing.image_url,
+            "exterior_color": listing.exterior_color,
+            "interior_color": listing.interior_color,
+            "notes": listing.notes,
+        }
+        for listing in listings
+    ]
+
+
 def _render_text_report(rows: list[object]) -> str:
     if not rows:
         return "No matched listings found."
 
     lines = [f"Car Finder Matches ({len(rows)})", ""]
     for index, row in enumerate(rows, start=1):
-        title = row["title"] or "Untitled listing"
+        title = _row_value(row, "title") or "Untitled listing"
         lines.append(f"{index}. {title}")
-        lines.append(f"   Year: {_format_year(row['year'])}")
-        lines.append(f"   Price: {_format_price(row['price'])}")
-        lines.append(f"   Miles: {_format_mileage(row['mileage'])}")
-        lines.append(f"   Emailed: {_format_email_date(row['email_received_at'])}")
-        lines.append(f"   Source: {row['domain']}")
-        lines.append(f"   URL: {row['url']}")
-        if row["notes"]:
-            lines.append(f"   Notes: {row['notes']}")
+        lines.append(f"   Year: {_format_year(_row_value(row, 'year'))}")
+        lines.append(f"   Price: {_format_price(_row_value(row, 'price'))}")
+        lines.append(f"   Miles: {_format_mileage(_row_value(row, 'mileage'))}")
+        lines.append(f"   Alert received: {_format_email_date(_row_value(row, 'email_received_at'))}")
+        lines.append(f"   Source: {_row_value(row, 'domain')}")
+        lines.append(f"   URL: {_row_value(row, 'url')}")
+        if _row_value(row, "notes"):
+            lines.append(f"   Notes: {_row_value(row, 'notes')}")
         lines.append("")
     return "\n".join(lines).rstrip()
 
@@ -117,12 +148,12 @@ def _render_text_report(rows: list[object]) -> str:
 def _render_html_report(rows: list[object]) -> str:
     items: list[str] = []
     for row in rows:
-        title = html.escape(row["title"] or "Untitled listing")
-        domain = html.escape(row["domain"])
-        url = html.escape(row["url"])
-        notes = html.escape(row["notes"] or "No notes")
-        emailed = html.escape(_format_email_date(row["email_received_at"]))
-        image_url = row["image_url"]
+        title = html.escape(_row_value(row, "title") or "Untitled listing")
+        domain = html.escape(_row_value(row, "domain"))
+        url = html.escape(_row_value(row, "url"))
+        notes = html.escape(_row_value(row, "notes") or "No notes")
+        emailed = html.escape(_format_email_date(_row_value(row, "email_received_at")))
+        image_url = _row_value(row, "image_url")
         image_markup = (
             f'<img class="thumb" src="{html.escape(image_url)}" alt="{title}">'
             if image_url
@@ -134,8 +165,8 @@ def _render_html_report(rows: list[object]) -> str:
               <div class="card-copy">
                 <div class="eyebrow">{domain}</div>
                 <h2>{title}</h2>
-                <p class="meta">{_format_year(row["year"])} · {_format_price(row["price"])} · {_format_mileage(row["mileage"])}</p>
-                <p class="meta">Emailed: {emailed}</p>
+                <p class="meta">{_format_year(_row_value(row, "year"))} · {_format_price(_row_value(row, "price"))} · {_format_mileage(_row_value(row, "mileage"))}</p>
+                <p class="meta">Alert received: {emailed}</p>
                 <p class="notes">{notes}</p>
                 <a href="{url}">{url}</a>
               </div>
@@ -272,6 +303,98 @@ def _render_html_report(rows: list[object]) -> str:
 """
 
 
+def _build_email_subject(subject_prefix: str, count: int) -> str:
+    today = datetime.now().strftime("%Y-%m-%d")
+    noun = "match" if count == 1 else "matches"
+    return f"{subject_prefix}: {count} new car {noun} for {today}"
+
+
+def _format_recipients(recipients: tuple[str, ...]) -> str:
+    return ", ".join(recipients)
+
+
+def _send_match_email(config: Any, rows: list[object], *, subject_label: str) -> bool:
+    if not config.email.enabled:
+        return False
+    if not config.email.recipients:
+        raise RuntimeError("Email sending is enabled but [email].recipients is empty in config.toml")
+
+    smtp_username = os.environ.get("CARFINDER_SMTP_USER") or os.environ.get("CARFINDER_GMAIL_USER")
+    smtp_password = os.environ.get("CARFINDER_SMTP_PASSWORD") or os.environ.get("CARFINDER_GMAIL_APP_PASSWORD")
+    if not smtp_username:
+        raise RuntimeError("Missing required environment variable: CARFINDER_SMTP_USER")
+    if not smtp_password:
+        raise RuntimeError("Missing required environment variable: CARFINDER_SMTP_PASSWORD")
+
+    text_body = _render_text_report(rows)
+    html_body = _render_html_report(rows)
+    subject = f"{config.email.subject_prefix}: {subject_label} ({len(rows)})"
+
+    send_email(
+        smtp_host=config.email.smtp_host,
+        smtp_port=config.email.smtp_port,
+        username=smtp_username,
+        password=smtp_password,
+        to_addresses=config.email.recipients,
+        subject=subject,
+        text_body=text_body,
+        html_body=html_body,
+        from_address=config.email.from_address or smtp_username,
+    )
+    return True
+
+
+def _send_new_match_email(config: Any, matches: list[Listing]) -> bool:
+    if not config.email.enabled:
+        return False
+    if not config.email.recipients:
+        raise RuntimeError("Email sending is enabled but [email].recipients is empty in config.toml")
+
+    smtp_username = os.environ.get("CARFINDER_SMTP_USER") or os.environ.get("CARFINDER_GMAIL_USER")
+    smtp_password = os.environ.get("CARFINDER_SMTP_PASSWORD") or os.environ.get("CARFINDER_GMAIL_APP_PASSWORD")
+    if not smtp_username:
+        raise RuntimeError("Missing required environment variable: CARFINDER_SMTP_USER")
+    if not smtp_password:
+        raise RuntimeError("Missing required environment variable: CARFINDER_SMTP_PASSWORD")
+
+    rows = _rows_from_listings(matches)
+    text_body = _render_text_report(rows)
+    html_body = _render_html_report(rows)
+    subject = _build_email_subject(config.email.subject_prefix, len(matches))
+
+    send_email(
+        smtp_host=config.email.smtp_host,
+        smtp_port=config.email.smtp_port,
+        username=smtp_username,
+        password=smtp_password,
+        to_addresses=config.email.recipients,
+        subject=subject,
+        text_body=text_body,
+        html_body=html_body,
+        from_address=config.email.from_address or smtp_username,
+    )
+    return True
+
+
+def backfill_email(args: argparse.Namespace) -> None:
+    _load_repo_dotenv()
+    config = load_config(Path(args.config))
+
+    conn = connect(Path(args.db))
+    init_db(conn)
+
+    rows = list(get_unsent_matches(conn, limit=args.limit if args.limit > 0 else None))
+    if not rows:
+        print("No matched unsent listings found in the database.")
+        return
+
+    sent = _send_match_email(config, rows, subject_label="backfill of unsent car matches")
+    if sent:
+        sent_at = datetime.now().astimezone().isoformat(timespec="seconds")
+        mark_listings_emailed(conn, (row["url"] for row in rows), sent_at)
+        print(f"Emailed {len(rows)} backlog match(es) to {_format_recipients(config.email.recipients)}.")
+
+
 def report(args: argparse.Namespace) -> None:
     conn = connect(Path(args.db))
     init_db(conn)
@@ -365,17 +488,32 @@ def run(args: argparse.Namespace) -> None:
         print(f"Stored {len(listings)} listings. No matches yet.")
         return
 
-    print("Matches:")
-    for listing in matched:
-        price = f"${listing.price}" if listing.price else "(price unknown)"
-        miles = f"{listing.mileage} mi" if listing.mileage else "(miles unknown)"
-        year = listing.year or "(year unknown)"
-        print(f"- {year} {listing.title or ''} | {price} | {miles} | {listing.url}")
+    previously_emailed_urls = get_emailed_urls(conn, (listing.url for listing in matched))
+    new_matches = [listing for listing in matched if listing.url not in previously_emailed_urls]
+
+    if new_matches:
+        sent = _send_new_match_email(config, new_matches)
+        if sent:
+            sent_at = datetime.now().astimezone().isoformat(timespec="seconds")
+            mark_listings_emailed(conn, (listing.url for listing in new_matches), sent_at)
+            print(f"Emailed {len(new_matches)} new match(es) to {_format_recipients(config.email.recipients)}.")
+    elif config.email.enabled:
+        print("No newly found matches to email.")
+
+    if new_matches:
+        print("New matches:")
+        for listing in new_matches:
+            price = f"${listing.price}" if listing.price else "(price unknown)"
+            miles = f"{listing.mileage} mi" if listing.mileage else "(miles unknown)"
+            year = listing.year or "(year unknown)"
+            print(f"- {year} {listing.title or ''} | {price} | {miles} | {listing.url}")
+    else:
+        print(f"Stored {len(listings)} listings. No new matches to send.")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Car finder email alert ingest")
-    parser.add_argument("command", choices=["run", "report"], help="Command to run")
+    parser.add_argument("command", choices=["run", "report", "backfill-email"], help="Command to run")
     parser.add_argument(
         "--config",
         default="config.toml",
@@ -403,6 +541,8 @@ def main() -> None:
         run(args)
     elif args.command == "report":
         report(args)
+    elif args.command == "backfill-email":
+        backfill_email(args)
 
 
 if __name__ == "__main__":

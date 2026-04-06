@@ -23,3 +23,11 @@ allowed_domains = [
   "carmax.com",
   "carfax.com",
 ]
+
+[email]
+enabled = true
+recipients = ["brittanie.polasek@yahoo.com", "lisamcarbone@yahoo.com"]
+smtp_host = "smtp.gmail.com"
+smtp_port = 465
+from_address = ""
+subject_prefix = "Car Finder"

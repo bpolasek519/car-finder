@@ -30,6 +30,7 @@ class Listing:
     interior_color: str | None
     matched: bool
     notes: str | None
+    email_sent_at: str | None = None
 
 
 def connect(db_path: Path) -> sqlite3.Connection:
@@ -67,7 +68,8 @@ def init_db(conn: sqlite3.Connection) -> None:
             exterior_color TEXT,
             interior_color TEXT,
             matched INTEGER NOT NULL,
-            notes TEXT
+            notes TEXT,
+            email_sent_at TEXT
         );
         """
     )
@@ -78,6 +80,8 @@ def init_db(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE listings ADD COLUMN email_received_at TEXT")
     if "image_url" not in columns:
         conn.execute("ALTER TABLE listings ADD COLUMN image_url TEXT")
+    if "email_sent_at" not in columns:
+        conn.execute("ALTER TABLE listings ADD COLUMN email_sent_at TEXT")
     conn.commit()
 
 
@@ -132,6 +136,7 @@ def save_listings(conn: sqlite3.Connection, listings: Iterable[Listing]) -> int:
             listing.interior_color,
             1 if listing.matched else 0,
             listing.notes,
+            listing.email_sent_at,
         )
         for listing in listings
     ]
@@ -139,9 +144,21 @@ def save_listings(conn: sqlite3.Connection, listings: Iterable[Listing]) -> int:
         return 0
     conn.executemany(
         """
-        INSERT OR REPLACE INTO listings (
-            url, domain, title, price, mileage, year, email_received_at, image_url, exterior_color, interior_color, matched, notes
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO listings (
+            url, domain, title, price, mileage, year, email_received_at, image_url, exterior_color, interior_color, matched, notes, email_sent_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(url) DO UPDATE SET
+            domain = excluded.domain,
+            title = excluded.title,
+            price = excluded.price,
+            mileage = excluded.mileage,
+            year = excluded.year,
+            email_received_at = excluded.email_received_at,
+            image_url = excluded.image_url,
+            exterior_color = excluded.exterior_color,
+            interior_color = excluded.interior_color,
+            matched = excluded.matched,
+            notes = excluded.notes
         """,
         rows,
     )
@@ -168,3 +185,67 @@ def get_recent_matches(conn: sqlite3.Connection, limit: int = 50) -> list[sqlite
             return (float("-inf"), row["url"])
 
     return sorted(rows, key=sort_key, reverse=True)[:limit]
+
+
+def get_unsent_matches(conn: sqlite3.Connection, limit: int | None = None) -> list[sqlite3.Row]:
+    rows = conn.execute(
+        """
+        SELECT url, domain, title, price, mileage, year, email_received_at, image_url, exterior_color, interior_color, notes
+        FROM listings
+        WHERE matched = 1
+          AND email_sent_at IS NULL
+        """,
+    ).fetchall()
+
+    def sort_key(row: sqlite3.Row) -> tuple[float, str]:
+        value = row["email_received_at"]
+        if not value:
+            return (float("-inf"), row["url"])
+        try:
+            return (parsedate_to_datetime(value).timestamp(), row["url"])
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return (float("-inf"), row["url"])
+
+    sorted_rows = sorted(rows, key=sort_key, reverse=True)
+    if limit is None:
+        return sorted_rows
+    return sorted_rows[:limit]
+
+
+def get_emailed_urls(conn: sqlite3.Connection, urls: Iterable[str]) -> set[str]:
+    unique_urls = tuple(dict.fromkeys(urls))
+    if not unique_urls:
+        return set()
+
+    placeholders = ",".join("?" for _ in unique_urls)
+    rows = conn.execute(
+        f"""
+        SELECT url
+        FROM listings
+        WHERE email_sent_at IS NOT NULL
+          AND url IN ({placeholders})
+        """,
+        unique_urls,
+    ).fetchall()
+    return {row["url"] for row in rows}
+
+
+def mark_listings_emailed(
+    conn: sqlite3.Connection, urls: Iterable[str], sent_at: str
+) -> int:
+    unique_urls = tuple(dict.fromkeys(urls))
+    if not unique_urls:
+        return 0
+
+    placeholders = ",".join("?" for _ in unique_urls)
+    cursor = conn.execute(
+        f"""
+        UPDATE listings
+        SET email_sent_at = ?
+        WHERE url IN ({placeholders})
+          AND email_sent_at IS NULL
+        """,
+        (sent_at, *unique_urls),
+    )
+    conn.commit()
+    return cursor.rowcount

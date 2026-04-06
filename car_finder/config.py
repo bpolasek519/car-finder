@@ -28,10 +28,21 @@ class SourcesConfig:
 
 
 @dataclass(frozen=True)
+class EmailConfig:
+    enabled: bool
+    recipients: tuple[str, ...]
+    smtp_host: str
+    smtp_port: int
+    from_address: str
+    subject_prefix: str
+
+
+@dataclass(frozen=True)
 class AppConfig:
     imap: ImapConfig
     filters: FiltersConfig
     sources: SourcesConfig
+    email: EmailConfig
 
 
 def load_config(path: Path) -> AppConfig:
@@ -41,6 +52,7 @@ def load_config(path: Path) -> AppConfig:
     imap_raw = raw.get("imap", {})
     filters_raw = raw.get("filters", {})
     sources_raw = raw.get("sources", {})
+    email_raw = raw.get("email", {})
 
     imap = ImapConfig(
         host=str(imap_raw.get("host", "imap.gmail.com")),
@@ -61,4 +73,24 @@ def load_config(path: Path) -> AppConfig:
         allowed_domains=tuple(sources_raw.get("allowed_domains", [])),
     )
 
-    return AppConfig(imap=imap, filters=filters, sources=sources)
+    raw_recipients = email_raw.get("recipients")
+    if raw_recipients is None:
+        single_recipient = str(email_raw.get("recipient", "")).strip()
+        recipients = (single_recipient,) if single_recipient else ()
+    else:
+        recipients = tuple(
+            value.strip()
+            for value in raw_recipients
+            if isinstance(value, str) and value.strip()
+        )
+
+    email = EmailConfig(
+        enabled=bool(email_raw.get("enabled", False)),
+        recipients=recipients,
+        smtp_host=str(email_raw.get("smtp_host", "smtp.gmail.com")),
+        smtp_port=int(email_raw.get("smtp_port", 465)),
+        from_address=str(email_raw.get("from_address", "")),
+        subject_prefix=str(email_raw.get("subject_prefix", "Car Finder")),
+    )
+
+    return AppConfig(imap=imap, filters=filters, sources=sources, email=email)
