@@ -13,6 +13,9 @@ YEAR_RE = re.compile(r"\b(20[0-2][0-9])\b")
 TITLE_RE = re.compile(r"\b(20[0-2][0-9]\s+[A-Z][A-Za-z0-9&.-]*(?:\s+[A-Z0-9][A-Za-z0-9&.-]*){0,4})\b")
 CONTEXT_CHARS_BEFORE_URL = 250
 CONTEXT_CHARS_AFTER_URL = 1200
+HTML_CONTEXT_CHARS_BEFORE_URL = 2500
+HTML_CONTEXT_CHARS_AFTER_URL = 25000
+IMG_SRC_RE = re.compile(r'<img[^>]+src=["\']([^"\']+)["\']', re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -23,6 +26,7 @@ class ParsedListing:
     price: int | None
     mileage: int | None
     year: int | None
+    image_url: str | None
     exterior_color: str | None
     interior_color: str | None
     content_text: str | None
@@ -72,6 +76,24 @@ def _is_listing_url(url: str) -> bool:
 def _clean_context(text: str) -> str:
     cleaned = _strip_html(text)
     return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _extract_image_url(raw_text: str, start: int, end: int) -> str | None:
+    html_start = max(0, start - HTML_CONTEXT_CHARS_BEFORE_URL)
+    html_end = min(len(raw_text), end + HTML_CONTEXT_CHARS_AFTER_URL)
+    html_context = raw_text[html_start:html_end]
+    candidates = IMG_SRC_RE.findall(html_context)
+    if not candidates:
+        return None
+
+    for candidate in candidates:
+        if "carfax-img.vast.com" in candidate or "vehicle" in candidate.lower():
+            return candidate.replace("&amp;", "&")
+    for candidate in candidates:
+        lowered = candidate.lower()
+        if any(token in lowered for token in (".jpg", ".jpeg", ".png", ".webp", "/640x480", "/320x")):
+            return candidate.replace("&amp;", "&")
+    return None
 
 
 def _extract_title(text: str, fallback: str) -> str | None:
@@ -126,6 +148,7 @@ def parse_email(subject: str, raw_text: str) -> list[ParsedListing]:
                 price=_parse_price(context_text),
                 mileage=_parse_miles(context_text),
                 year=_parse_year(context_text),
+                image_url=_extract_image_url(raw_text, match.start(), match.end()),
                 exterior_color=None,
                 interior_color=None,
                 content_text=context_text or combined,

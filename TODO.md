@@ -1,5 +1,6 @@
 # TODO
 
+- Add thumbnail extraction for CarMax, Carvana, and Autotrader alerts so the HTML report shows images consistently across sources.
 - Add source-specific enrichment for CarMax and Carvana so price, mileage, and model extraction are as reliable as the current CARFAX path.
 - Add SMTP-based `send-report` support that reuses the existing plain-text and HTML report renderers for a real email delivery workflow.
 - Add automated tests for parser, filtering, and report generation using saved sample emails from each supported source.

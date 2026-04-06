@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 
 from car_finder.config import load_config
-from car_finder.enrichment import ListingEnricher
 from car_finder.filters import evaluate_listing
 from car_finder.imap_client import fetch_messages
 from car_finder.parser import parse_email
@@ -80,7 +79,6 @@ def _render_text_report(rows: list[object]) -> str:
         lines.append(f"   Year: {_format_year(row['year'])}")
         lines.append(f"   Price: {_format_price(row['price'])}")
         lines.append(f"   Miles: {_format_mileage(row['mileage'])}")
-        lines.append(f"   Colors: {_format_colors(row['exterior_color'], row['interior_color'])}")
         lines.append(f"   Emailed: {_format_email_date(row['email_received_at'])}")
         lines.append(f"   Source: {row['domain']}")
         lines.append(f"   URL: {row['url']}")
@@ -98,17 +96,26 @@ def _render_html_report(rows: list[object]) -> str:
         url = html.escape(row["url"])
         notes = html.escape(row["notes"] or "No notes")
         emailed = html.escape(_format_email_date(row["email_received_at"]))
-        colors = html.escape(_format_colors(row["exterior_color"], row["interior_color"]))
+        image_url = row["image_url"]
+        image_markup = (
+            f'<img class="thumb" src="{html.escape(image_url)}" alt="{title}">'
+            if image_url
+            else '<div class="thumb thumb-empty">No image</div>'
+        )
         items.append(
             f"""
             <article class="card">
-              <div class="eyebrow">{domain}</div>
-              <h2>{title}</h2>
-              <p class="meta">{_format_year(row["year"])} · {_format_price(row["price"])} · {_format_mileage(row["mileage"])}</p>
-              <p class="meta">{colors}</p>
-              <p class="meta">Emailed: {emailed}</p>
-              <p class="notes">{notes}</p>
-              <a href="{url}">{url}</a>
+              <div class="card-copy">
+                <div class="eyebrow">{domain}</div>
+                <h2>{title}</h2>
+                <p class="meta">{_format_year(row["year"])} · {_format_price(row["price"])} · {_format_mileage(row["mileage"])}</p>
+                <p class="meta">Emailed: {emailed}</p>
+                <p class="notes">{notes}</p>
+                <a href="{url}">{url}</a>
+              </div>
+              <div class="card-media">
+                {image_markup}
+              </div>
             </article>
             """
         )
@@ -155,11 +162,38 @@ def _render_html_report(rows: list[object]) -> str:
       gap: 16px;
     }}
     .card {{
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 220px;
+      align-items: start;
+      gap: 18px;
       background: var(--card);
       border: 1px solid var(--line);
       border-radius: 16px;
       padding: 18px 18px 16px;
       box-shadow: 0 10px 30px rgba(31, 41, 51, 0.06);
+    }}
+    .card-copy {{
+      min-width: 0;
+    }}
+    .card-media {{
+      display: flex;
+      justify-content: flex-end;
+    }}
+    .thumb {{
+      display: block;
+      width: 100%;
+      max-width: 220px;
+      aspect-ratio: 4 / 3;
+      object-fit: cover;
+      border-radius: 14px;
+      border: 1px solid var(--line);
+      background: #efe6d7;
+    }}
+    .thumb-empty {{
+      display: grid;
+      place-items: center;
+      color: var(--muted);
+      font-size: 0.9rem;
     }}
     .eyebrow {{
       color: var(--accent);
@@ -185,6 +219,17 @@ def _render_html_report(rows: list[object]) -> str:
       border: 1px dashed var(--line);
       border-radius: 16px;
       padding: 24px;
+    }}
+    @media (max-width: 720px) {{
+      .card {{
+        grid-template-columns: 1fr;
+      }}
+      .card-media {{
+        justify-content: flex-start;
+      }}
+      .thumb {{
+        max-width: 100%;
+      }}
     }}
   </style>
 </head>
@@ -256,41 +301,34 @@ def run(args: argparse.Namespace) -> None:
 
     listings: list[Listing] = []
     seen_urls: set[str] = set()
-    with ListingEnricher() as enricher:
-        warned_about_enrichment = False
+    for msg in messages:
+        parsed = parse_email(msg.subject, msg.raw_text)
+        for listing in parsed:
+            if listing.url in seen_urls:
+                continue
+            seen_urls.add(listing.url)
+            if not _domain_allowed(listing.domain, config.sources.allowed_domains):
+                continue
 
-        for msg in messages:
-            parsed = parse_email(msg.subject, msg.raw_text)
-            for listing in parsed:
-                if listing.url in seen_urls:
-                    continue
-                seen_urls.add(listing.url)
-                if not _domain_allowed(listing.domain, config.sources.allowed_domains):
-                    continue
-
-                if "carfax.com" in listing.domain and enricher.warning and not warned_about_enrichment:
-                    print(f"Warning: {enricher.warning}")
-                    warned_about_enrichment = True
-
-                enriched_listing = enricher.enrich(listing)
-                content_text = enriched_listing.content_text or f"{msg.subject} {msg.raw_text}"
-                result = evaluate_listing(enriched_listing, config.filters, content_text)
-                notes = _merge_notes(result.notes, enriched_listing.notes)
-                listings.append(
-                    Listing(
-                        url=enriched_listing.url,
-                        domain=enriched_listing.domain,
-                        title=enriched_listing.title,
-                        price=enriched_listing.price,
-                        mileage=enriched_listing.mileage,
-                        year=enriched_listing.year,
-                        email_received_at=msg.received_at,
-                        exterior_color=result.exterior_color,
-                        interior_color=result.interior_color,
-                        matched=result.matched,
-                        notes=notes,
-                    )
+            content_text = listing.content_text or f"{msg.subject} {msg.raw_text}"
+            result = evaluate_listing(listing, config.filters, content_text)
+            notes = _merge_notes(result.notes, listing.notes)
+            listings.append(
+                Listing(
+                    url=listing.url,
+                    domain=listing.domain,
+                    title=listing.title,
+                    price=listing.price,
+                    mileage=listing.mileage,
+                    year=listing.year,
+                    email_received_at=msg.received_at,
+                    image_url=listing.image_url,
+                    exterior_color=result.exterior_color,
+                    interior_color=result.interior_color,
+                    matched=result.matched,
+                    notes=notes,
                 )
+            )
 
     if listings:
         save_listings(conn, listings)
@@ -305,8 +343,7 @@ def run(args: argparse.Namespace) -> None:
         price = f"${listing.price}" if listing.price else "(price unknown)"
         miles = f"{listing.mileage} mi" if listing.mileage else "(miles unknown)"
         year = listing.year or "(year unknown)"
-        colors = _format_colors(listing.exterior_color, listing.interior_color)
-        print(f"- {year} {listing.title or ''} | {price} | {miles} | {colors} | {listing.url}")
+        print(f"- {year} {listing.title or ''} | {price} | {miles} | {listing.url}")
 
 
 def main() -> None:

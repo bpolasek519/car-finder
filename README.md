@@ -33,15 +33,7 @@ python main.py run
 ```
 
 Matches are printed to stdout, and all listings are stored in `data/car_finder.db`.
-
-For CARFAX URLs, the ingest path can also open the live vehicle page in a real browser session and pull page-only fields like exterior and interior color. To enable that, install Playwright and its Chromium browser:
-
-```bash
-pip install -e .
-playwright install chromium
-```
-
-Set `CARFINDER_HEADFUL=1` if you want to watch the browser while debugging page extraction locally.
+For CARFAX alert emails, the report also uses the vehicle thumbnail that is already embedded in the email HTML, so the preview can stay fully automated without scraping the live site.
 
 ### 5) Preview a shortlist report
 
@@ -88,4 +80,4 @@ launchctl unload -w ~/Library/LaunchAgents/com.car-finder.ingest.plist
 
 ## Notes
 - Parsing is heuristic; emails differ by site. You can extend `/Users/brittaniepolasek/Projects/car-finder/car_finder/parser.py` for site-specific parsing if desired.
-- CARFAX live-page enrichment is optional. If Playwright is not installed, the script still runs and falls back to email-only parsing.
+- CARFAX live-page scraping was intentionally removed so the workflow stays fully automated and email-only.
