@@ -38,7 +38,7 @@ Edit `/Users/brittaniepolasek/Projects/car-finder/config.toml` for your models, 
 ### 4) Run the CLI
 
 ```bash
-python main.py run
+uv run python main.py run
 ```
 
 Matches are printed to stdout, and all listings are stored in `data/car_finder.db`.
@@ -77,7 +77,7 @@ That command does not fetch new IMAP emails. It only sends matched rows already 
 Once you have listings in the database, you can render the current matches without sending any email:
 
 ```bash
-python main.py report --db data/car_finder.db --html-out data/report.html
+uv run python main.py report --db data/car_finder.db --html-out data/report.html
 ```
 
 This prints a plain-text shortlist to stdout and writes an HTML preview file you can inspect locally.
@@ -110,6 +110,32 @@ launchctl load -w ~/Library/LaunchAgents/com.car-finder.ingest.plist
 ```bash
 launchctl unload -w ~/Library/LaunchAgents/com.car-finder.ingest.plist
 ```
+
+## Scheduling With GitHub Actions
+If you want the job to run without your computer being on, this repo now includes a workflow at `/Users/brittaniepolasek/Projects/car-finder/.github/workflows/car-finder.yml`.
+
+What it does:
+- runs on a daily GitHub Actions schedule
+- can also be started manually from the GitHub Actions tab
+- restores the previous `data/car_finder.db` from the last successful workflow run
+- runs `uv run python main.py run`
+- uploads the updated database as a workflow artifact so the next run keeps state
+
+Before it will work, you need to:
+1. Push this repository to GitHub.
+2. In GitHub, add these repository secrets:
+   - `CARFINDER_GMAIL_USER`
+   - `CARFINDER_GMAIL_APP_PASSWORD`
+   - `CARFINDER_SMTP_USER` if you want a separate SMTP login
+   - `CARFINDER_SMTP_PASSWORD` if you want a separate SMTP password
+3. Confirm GitHub Actions is enabled for the repository.
+
+Important notes:
+- The current workflow schedule is `5 13 * * *`, which is 1:05 PM UTC.
+- On April 5, 2026, that is 8:05 AM in America/Chicago while daylight saving time is active.
+- GitHub Actions schedules use UTC, so local-clock times can shift by an hour when daylight saving time changes.
+- The workflow artifact keeps your SQLite state between runs, but artifact retention is currently set to 90 days.
+- The database contains stored email contents, so keep the repository private and treat the workflow artifacts as sensitive data.
 
 ## Data model
 - `emails` table stores raw email text.

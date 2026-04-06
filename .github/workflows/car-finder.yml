@@ -1,0 +1,86 @@
+name: Car Finder
+
+on:
+  workflow_dispatch:
+    inputs:
+      command:
+        description: "Command to run"
+        required: true
+        default: "run"
+        type: choice
+        options:
+          - run
+          - backfill-email
+  schedule:
+    - cron: "5 13 * * *"
+
+jobs:
+  car-finder:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Restore previous SQLite state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p data state-download
+
+          run_id="$(gh run list \
+            --workflow "${{ github.workflow }}" \
+            --branch "${{ github.ref_name }}" \
+            --limit 20 \
+            --json databaseId,status,conclusion \
+            --jq '.[] | select(.status == "completed" and .conclusion == "success") | .databaseId' \
+            | head -n 1)"
+
+          if [ -z "$run_id" ]; then
+            echo "No previous successful workflow run found. Starting with a fresh database."
+            exit 0
+          fi
+
+          gh run download "$run_id" --name car-finder-state --dir state-download || true
+
+          if [ -f state-download/car_finder.db ]; then
+            cp state-download/car_finder.db data/car_finder.db
+            echo "Restored data/car_finder.db from artifact."
+          else
+            echo "Previous run had no saved database artifact. Starting fresh."
+          fi
+
+      - name: Run car finder
+        env:
+          CARFINDER_GMAIL_USER: ${{ secrets.CARFINDER_GMAIL_USER }}
+          CARFINDER_GMAIL_APP_PASSWORD: ${{ secrets.CARFINDER_GMAIL_APP_PASSWORD }}
+          CARFINDER_SMTP_USER: ${{ secrets.CARFINDER_SMTP_USER }}
+          CARFINDER_SMTP_PASSWORD: ${{ secrets.CARFINDER_SMTP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          command="run"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ github.event.inputs.command }}" ]; then
+            command="${{ github.event.inputs.command }}"
+          fi
+          uv run python main.py "$command"
+
+      - name: Upload SQLite state
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: car-finder-state
+          path: data/car_finder.db
+          if-no-files-found: error
+          retention-days: 90
