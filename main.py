@@ -6,6 +6,27 @@ import html
 import os
 from pathlib import Path
 
+try:
+    from dotenv import load_dotenv
+except ModuleNotFoundError:  # pragma: no cover - optional until dependencies are installed
+    def load_dotenv(*args: object, **kwargs: object) -> bool:
+        dotenv_path = kwargs.get("dotenv_path")
+        if not isinstance(dotenv_path, Path) or not dotenv_path.exists():
+            return False
+
+        loaded = False
+        for line in dotenv_path.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
+                continue
+            key, value = stripped.split("=", 1)
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = value
+                loaded = True
+        return loaded
+
 from car_finder.config import load_config
 from car_finder.filters import evaluate_listing
 from car_finder.imap_client import fetch_messages
@@ -18,6 +39,11 @@ def _env_or_raise(key: str) -> str:
     if not value:
         raise RuntimeError(f"Missing required environment variable: {key}")
     return value
+
+
+def _load_repo_dotenv() -> None:
+    dotenv_path = Path(__file__).resolve().with_name(".env")
+    load_dotenv(dotenv_path=dotenv_path)
 
 
 def _domain_allowed(domain: str, allowed: tuple[str, ...]) -> bool:
@@ -261,6 +287,7 @@ def report(args: argparse.Namespace) -> None:
 
 
 def run(args: argparse.Namespace) -> None:
+    _load_repo_dotenv()
     config = load_config(Path(args.config))
     username = _env_or_raise("CARFINDER_GMAIL_USER")
     password = _env_or_raise("CARFINDER_GMAIL_APP_PASSWORD")

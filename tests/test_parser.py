@@ -4,6 +4,52 @@ from car_finder.parser import parse_email
 
 
 class ParseEmailTests(unittest.TestCase):
+    def test_carmax_listing_is_deduped_and_enriched_from_card_html(self) -> None:
+        subject = "We *just* found a car that matches your 2023-2025 Black and search."
+        raw_text = """
+        <html>
+          <body>
+            <!--
+              <a href="https://www.carmax.com/car/28046103?adcode=ssnoacc&utm_campaign=ssnoaccinstant1&utm_source=abc&utm_medium=email&utm_content=cartile" target="_blank" role="button">
+                View details
+              </a>
+            -->
+            <a href="https://click.email-carmax.com/example">
+              <img alt="vehicle image" src="https://img2.carmax.com/image/28046103" />
+            </a>
+            <td class="carinfo_mbl kmx_txt_interactive kmx_bg_brand">
+              <a href="https://click.email-carmax.com/example" class="carinfo_mbl kmx_txt_interactive kmx_bg_brand">
+                2025 Toyota
+                <span class="noDesk"><br></span>
+                Grand Highlander LE
+              </a>
+            </td>
+            <td>
+              $39,998<sup>*</sup>
+            </td>
+            <td>
+              27K mi
+            </td>
+            <td>
+              Available as of 3/23/2026 at CarMax McKinney, TX
+            </td>
+            <a href="https://www.carmax.com/car/28046103?adcode=ssnoacc&utm_campaign=ssnoaccinstant1&utm_source=abc&utm_medium=email&utm_content=explorefeatures&page=root">
+              Explore the features
+            </a>
+          </body>
+        </html>
+        """
+
+        listings = parse_email(subject, raw_text)
+
+        self.assertEqual(len(listings), 1)
+        self.assertEqual(listings[0].url, "https://www.carmax.com/car/28046103")
+        self.assertEqual(listings[0].title, "2025 Toyota Grand Highlander LE")
+        self.assertEqual(listings[0].price, 39998)
+        self.assertEqual(listings[0].mileage, 27000)
+        self.assertEqual(listings[0].year, 2025)
+        self.assertEqual(listings[0].image_url, "https://img2.carmax.com/image/28046103")
+
     def test_carfax_listing_parses_mileage_beyond_short_url_window(self) -> None:
         subject = "Highlander just added near you"
         raw_text = """

@@ -16,12 +16,20 @@ Most large car sites prohibit scraping. Email alerts are reliable, free, and com
 - Enable 2FA in Gmail.
 - Create an App Password for this script.
 
-Export these environment variables (add to your shell profile if you want):
+Create a repo-local `.env` file from the example and add your Gmail credentials:
 
 ```bash
-export CARFINDER_GMAIL_USER="you@gmail.com"
-export CARFINDER_GMAIL_APP_PASSWORD="your_app_password"
+cp /Users/brittaniepolasek/Projects/car-finder/.env.example /Users/brittaniepolasek/Projects/car-finder/.env
 ```
+
+Then edit `/Users/brittaniepolasek/Projects/car-finder/.env`:
+
+```bash
+CARFINDER_GMAIL_USER="you@gmail.com"
+CARFINDER_GMAIL_APP_PASSWORD="your_app_password"
+```
+
+`main.py run` will load that `.env` automatically. Exporting the variables in your shell still works too.
 
 ### 3) Configure filters
 Edit `/Users/brittaniepolasek/Projects/car-finder/config.toml` for your models, price, miles, colors, and label.

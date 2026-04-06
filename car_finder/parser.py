@@ -3,12 +3,13 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from html import unescape
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse, urlunparse
 
 
 URL_RE = re.compile(r'https?://[^\s<>"]+')
 PRICE_RE = re.compile(r"\$\s*([0-9][0-9,]{2,})")
 MILES_RE = re.compile(r"([0-9][0-9,]{2,})\s*(miles|mi)\b", re.IGNORECASE)
+MILES_K_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*K\s*mi\b", re.IGNORECASE)
 YEAR_RE = re.compile(r"\b(20[0-2][0-9])\b")
 TITLE_RE = re.compile(r"\b(20[0-2][0-9]\s+[A-Z][A-Za-z0-9&.-]*(?:\s+[A-Z0-9][A-Za-z0-9&.-]*){0,4})\b")
 CONTEXT_CHARS_BEFORE_URL = 250
@@ -53,6 +54,8 @@ def _normalize_url(url: str) -> str:
         candidate = unquote(values[0]).strip()
         if candidate.startswith(("http://", "https://")):
             return candidate
+    if "carmax.com" in parsed.netloc.lower() and parsed.path.lower().startswith("/car/"):
+        return urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
     return url
 
 
@@ -112,9 +115,12 @@ def _parse_price(text: str) -> int | None:
 
 def _parse_miles(text: str) -> int | None:
     match = MILES_RE.search(text)
-    if not match:
+    if match:
+        return int(match.group(1).replace(",", ""))
+    abbreviated_match = MILES_K_RE.search(text)
+    if not abbreviated_match:
         return None
-    return int(match.group(1).replace(",", ""))
+    return int(float(abbreviated_match.group(1)) * 1000)
 
 
 def _parse_year(text: str) -> int | None:
@@ -122,6 +128,43 @@ def _parse_year(text: str) -> int | None:
     if not match:
         return None
     return int(match.group(1))
+
+
+def _extract_carmax_details(raw_text: str, car_id: str, start: int, end: int) -> tuple[str | None, int | None, int | None, int | None, str | None, str | None]:
+    image_marker = f"https://img2.carmax.com/image/{car_id}"
+    image_position = raw_text.find(image_marker)
+    if image_position >= 0:
+        window_start = max(0, image_position - 200)
+        window_end = min(len(raw_text), image_position + 7000)
+    else:
+        window_start = max(0, start - 1500)
+        window_end = min(len(raw_text), end + 7000)
+    context = raw_text[window_start:window_end]
+
+    title_match = re.search(
+        r'class="carinfo_mbl[^"]*"[^>]*>\s*(?P<title>.*?)</a>',
+        context,
+        re.IGNORECASE | re.DOTALL,
+    )
+    title = _clean_context(title_match.group("title")) if title_match else None
+
+    image_match = re.search(
+        rf'src=["\'](https://img2\.carmax\.com/image/{re.escape(car_id)}[^"\']*)["\']',
+        context,
+        re.IGNORECASE,
+    )
+    image_url = image_match.group(1).replace("&amp;", "&") if image_match else None
+
+    content_text = _clean_context(context)
+    year = _parse_year(title or content_text)
+    return (
+        title,
+        _parse_price(content_text),
+        _parse_miles(content_text),
+        year,
+        image_url,
+        content_text,
+    )
 
 
 def parse_email(subject: str, raw_text: str) -> list[ParsedListing]:
@@ -140,15 +183,38 @@ def parse_email(subject: str, raw_text: str) -> list[ParsedListing]:
         context_text = _clean_context(raw_text[start:end])
         domain = urlparse(url).netloc.lower()
         title = _extract_title(context_text, subject)
+        price = _parse_price(context_text)
+        mileage = _parse_miles(context_text)
+        year = _parse_year(context_text)
+        image_url = _extract_image_url(raw_text, match.start(), match.end())
+
+        if "carmax.com" in domain:
+            car_id_match = re.search(r"/car/(\d+)", urlparse(url).path)
+            if car_id_match:
+                (
+                    carmax_title,
+                    carmax_price,
+                    carmax_mileage,
+                    carmax_year,
+                    carmax_image_url,
+                    carmax_context,
+                ) = _extract_carmax_details(raw_text, car_id_match.group(1), match.start(), match.end())
+                title = carmax_title or title
+                price = carmax_price
+                mileage = carmax_mileage
+                year = carmax_year
+                image_url = carmax_image_url or image_url
+                context_text = carmax_context or context_text
+
         listings.append(
             ParsedListing(
                 url=url,
                 domain=domain,
                 title=title,
-                price=_parse_price(context_text),
-                mileage=_parse_miles(context_text),
-                year=_parse_year(context_text),
-                image_url=_extract_image_url(raw_text, match.start(), match.end()),
+                price=price,
+                mileage=mileage,
+                year=year,
+                image_url=image_url,
                 exterior_color=None,
                 interior_color=None,
                 content_text=context_text or combined,
