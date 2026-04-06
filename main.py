@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 from car_finder.config import load_config
+from car_finder.enrichment import ListingEnricher
 from car_finder.filters import evaluate_listing
 from car_finder.imap_client import fetch_messages
 from car_finder.parser import parse_email
@@ -39,6 +40,26 @@ def _format_year(year: int | None) -> str:
     return str(year) if year is not None else "Year unknown"
 
 
+def _format_colors(exterior_color: str | None, interior_color: str | None) -> str:
+    parts: list[str] = []
+    if exterior_color:
+        parts.append(f"Exterior: {exterior_color}")
+    if interior_color:
+        parts.append(f"Interior: {interior_color}")
+    return " | ".join(parts) if parts else "Colors unknown"
+
+
+def _merge_notes(*note_groups: str | None) -> str | None:
+    merged: list[str] = []
+    for group in note_groups:
+        if not group:
+            continue
+        for note in group.split(","):
+            if note and note not in merged:
+                merged.append(note)
+    return ",".join(merged) if merged else None
+
+
 def _format_email_date(value: str | None) -> str:
     if not value:
         return "Date unknown"
@@ -59,6 +80,7 @@ def _render_text_report(rows: list[object]) -> str:
         lines.append(f"   Year: {_format_year(row['year'])}")
         lines.append(f"   Price: {_format_price(row['price'])}")
         lines.append(f"   Miles: {_format_mileage(row['mileage'])}")
+        lines.append(f"   Colors: {_format_colors(row['exterior_color'], row['interior_color'])}")
         lines.append(f"   Emailed: {_format_email_date(row['email_received_at'])}")
         lines.append(f"   Source: {row['domain']}")
         lines.append(f"   URL: {row['url']}")
@@ -76,12 +98,14 @@ def _render_html_report(rows: list[object]) -> str:
         url = html.escape(row["url"])
         notes = html.escape(row["notes"] or "No notes")
         emailed = html.escape(_format_email_date(row["email_received_at"]))
+        colors = html.escape(_format_colors(row["exterior_color"], row["interior_color"]))
         items.append(
             f"""
             <article class="card">
               <div class="eyebrow">{domain}</div>
               <h2>{title}</h2>
               <p class="meta">{_format_year(row["year"])} · {_format_price(row["price"])} · {_format_mileage(row["mileage"])}</p>
+              <p class="meta">{colors}</p>
               <p class="meta">Emailed: {emailed}</p>
               <p class="notes">{notes}</p>
               <a href="{url}">{url}</a>
@@ -232,31 +256,41 @@ def run(args: argparse.Namespace) -> None:
 
     listings: list[Listing] = []
     seen_urls: set[str] = set()
-    for msg in messages:
-        parsed = parse_email(msg.subject, msg.raw_text)
-        for listing in parsed:
-            if listing.url in seen_urls:
-                continue
-            seen_urls.add(listing.url)
-            if not _domain_allowed(listing.domain, config.sources.allowed_domains):
-                continue
-            content_text = listing.content_text or f"{msg.subject} {msg.raw_text}"
-            result = evaluate_listing(listing, config.filters, content_text)
-            listings.append(
-                Listing(
-                    url=listing.url,
-                    domain=listing.domain,
-                        title=listing.title,
-                        price=listing.price,
-                        mileage=listing.mileage,
-                        year=listing.year,
+    with ListingEnricher() as enricher:
+        warned_about_enrichment = False
+
+        for msg in messages:
+            parsed = parse_email(msg.subject, msg.raw_text)
+            for listing in parsed:
+                if listing.url in seen_urls:
+                    continue
+                seen_urls.add(listing.url)
+                if not _domain_allowed(listing.domain, config.sources.allowed_domains):
+                    continue
+
+                if "carfax.com" in listing.domain and enricher.warning and not warned_about_enrichment:
+                    print(f"Warning: {enricher.warning}")
+                    warned_about_enrichment = True
+
+                enriched_listing = enricher.enrich(listing)
+                content_text = enriched_listing.content_text or f"{msg.subject} {msg.raw_text}"
+                result = evaluate_listing(enriched_listing, config.filters, content_text)
+                notes = _merge_notes(result.notes, enriched_listing.notes)
+                listings.append(
+                    Listing(
+                        url=enriched_listing.url,
+                        domain=enriched_listing.domain,
+                        title=enriched_listing.title,
+                        price=enriched_listing.price,
+                        mileage=enriched_listing.mileage,
+                        year=enriched_listing.year,
                         email_received_at=msg.received_at,
                         exterior_color=result.exterior_color,
                         interior_color=result.interior_color,
                         matched=result.matched,
-                    notes=result.notes,
+                        notes=notes,
+                    )
                 )
-            )
 
     if listings:
         save_listings(conn, listings)
@@ -271,7 +305,8 @@ def run(args: argparse.Namespace) -> None:
         price = f"${listing.price}" if listing.price else "(price unknown)"
         miles = f"{listing.mileage} mi" if listing.mileage else "(miles unknown)"
         year = listing.year or "(year unknown)"
-        print(f"- {year} {listing.title or ''} | {price} | {miles} | {listing.url}")
+        colors = _format_colors(listing.exterior_color, listing.interior_color)
+        print(f"- {year} {listing.title or ''} | {price} | {miles} | {colors} | {listing.url}")
 
 
 def main() -> None:
