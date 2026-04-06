@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+from email.utils import parsedate_to_datetime
+import html
 import os
 from pathlib import Path
 
@@ -8,7 +10,7 @@ from car_finder.config import load_config
 from car_finder.filters import evaluate_listing
 from car_finder.imap_client import fetch_messages
 from car_finder.parser import parse_email
-from car_finder.storage import Listing, StoredEmail, connect, get_last_uid, init_db, save_emails, save_listings, set_last_uid
+from car_finder.storage import Listing, StoredEmail, connect, get_last_uid, get_recent_matches, init_db, save_emails, save_listings, set_last_uid
 
 
 def _env_or_raise(key: str) -> str:
@@ -23,6 +25,170 @@ def _domain_allowed(domain: str, allowed: tuple[str, ...]) -> bool:
         return True
     domain = domain.lower()
     return any(domain == item.lower() or domain.endswith(f".{item.lower()}") for item in allowed)
+
+
+def _format_price(price: int | None) -> str:
+    return f"${price:,}" if price is not None else "Price unknown"
+
+
+def _format_mileage(mileage: int | None) -> str:
+    return f"{mileage:,} mi" if mileage is not None else "Miles unknown"
+
+
+def _format_year(year: int | None) -> str:
+    return str(year) if year is not None else "Year unknown"
+
+
+def _format_email_date(value: str | None) -> str:
+    if not value:
+        return "Date unknown"
+    try:
+        return parsedate_to_datetime(value).strftime("%Y-%m-%d %H:%M %Z")
+    except (TypeError, ValueError, IndexError):
+        return value
+
+
+def _render_text_report(rows: list[object]) -> str:
+    if not rows:
+        return "No matched listings found."
+
+    lines = [f"Car Finder Matches ({len(rows)})", ""]
+    for index, row in enumerate(rows, start=1):
+        title = row["title"] or "Untitled listing"
+        lines.append(f"{index}. {title}")
+        lines.append(f"   Year: {_format_year(row['year'])}")
+        lines.append(f"   Price: {_format_price(row['price'])}")
+        lines.append(f"   Miles: {_format_mileage(row['mileage'])}")
+        lines.append(f"   Emailed: {_format_email_date(row['email_received_at'])}")
+        lines.append(f"   Source: {row['domain']}")
+        lines.append(f"   URL: {row['url']}")
+        if row["notes"]:
+            lines.append(f"   Notes: {row['notes']}")
+        lines.append("")
+    return "\n".join(lines).rstrip()
+
+
+def _render_html_report(rows: list[object]) -> str:
+    items: list[str] = []
+    for row in rows:
+        title = html.escape(row["title"] or "Untitled listing")
+        domain = html.escape(row["domain"])
+        url = html.escape(row["url"])
+        notes = html.escape(row["notes"] or "No notes")
+        emailed = html.escape(_format_email_date(row["email_received_at"]))
+        items.append(
+            f"""
+            <article class="card">
+              <div class="eyebrow">{domain}</div>
+              <h2>{title}</h2>
+              <p class="meta">{_format_year(row["year"])} · {_format_price(row["price"])} · {_format_mileage(row["mileage"])}</p>
+              <p class="meta">Emailed: {emailed}</p>
+              <p class="notes">{notes}</p>
+              <a href="{url}">{url}</a>
+            </article>
+            """
+        )
+
+    cards = "\n".join(items) if items else '<p class="empty">No matched listings found.</p>'
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Car Finder Preview</title>
+  <style>
+    :root {{
+      color-scheme: light;
+      --bg: #f4efe8;
+      --ink: #1f2933;
+      --muted: #52606d;
+      --card: #fffdf8;
+      --line: #d9cbb8;
+      --accent: #9f3a2b;
+    }}
+    body {{
+      margin: 0;
+      background: linear-gradient(180deg, #efe6d7 0%, var(--bg) 100%);
+      color: var(--ink);
+      font-family: Georgia, "Times New Roman", serif;
+    }}
+    main {{
+      max-width: 820px;
+      margin: 0 auto;
+      padding: 40px 20px 56px;
+    }}
+    h1 {{
+      margin: 0 0 8px;
+      font-size: 2.2rem;
+    }}
+    .subtitle {{
+      margin: 0 0 28px;
+      color: var(--muted);
+      font-size: 1rem;
+    }}
+    .grid {{
+      display: grid;
+      gap: 16px;
+    }}
+    .card {{
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 18px 18px 16px;
+      box-shadow: 0 10px 30px rgba(31, 41, 51, 0.06);
+    }}
+    .eyebrow {{
+      color: var(--accent);
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }}
+    h2 {{
+      margin: 8px 0 8px;
+      font-size: 1.3rem;
+    }}
+    .meta, .notes {{
+      margin: 0 0 10px;
+      color: var(--muted);
+    }}
+    a {{
+      color: var(--accent);
+      word-break: break-all;
+    }}
+    .empty {{
+      background: var(--card);
+      border: 1px dashed var(--line);
+      border-radius: 16px;
+      padding: 24px;
+    }}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Car Finder Matches</h1>
+    <p class="subtitle">{len(rows)} matched listings from the current database.</p>
+    <section class="grid">
+      {cards}
+    </section>
+  </main>
+</body>
+</html>
+"""
+
+
+def report(args: argparse.Namespace) -> None:
+    conn = connect(Path(args.db))
+    init_db(conn)
+    rows = list(get_recent_matches(conn, limit=args.limit))
+    text_report = _render_text_report(rows)
+    print(text_report)
+
+    if args.html_out:
+        output_path = Path(args.html_out)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(_render_html_report(rows), encoding="utf-8")
+        print(f"\nHTML preview written to {output_path}")
 
 
 def run(args: argparse.Namespace) -> None:
@@ -80,13 +246,14 @@ def run(args: argparse.Namespace) -> None:
                 Listing(
                     url=listing.url,
                     domain=listing.domain,
-                    title=listing.title,
-                    price=listing.price,
-                    mileage=listing.mileage,
-                    year=listing.year,
-                    exterior_color=result.exterior_color,
-                    interior_color=result.interior_color,
-                    matched=result.matched,
+                        title=listing.title,
+                        price=listing.price,
+                        mileage=listing.mileage,
+                        year=listing.year,
+                        email_received_at=msg.received_at,
+                        exterior_color=result.exterior_color,
+                        interior_color=result.interior_color,
+                        matched=result.matched,
                     notes=result.notes,
                 )
             )
@@ -109,7 +276,7 @@ def run(args: argparse.Namespace) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Car finder email alert ingest")
-    parser.add_argument("command", choices=["run"], help="Command to run")
+    parser.add_argument("command", choices=["run", "report"], help="Command to run")
     parser.add_argument(
         "--config",
         default="config.toml",
@@ -120,10 +287,23 @@ def main() -> None:
         default="data/car_finder.db",
         help="Path to SQLite database (default: data/car_finder.db)",
     )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=20,
+        help="Number of matched listings to include in report output (default: 20)",
+    )
+    parser.add_argument(
+        "--html-out",
+        default="",
+        help="Optional path to write an HTML preview report",
+    )
     args = parser.parse_args()
 
     if args.command == "run":
         run(args)
+    elif args.command == "report":
+        report(args)
 
 
 if __name__ == "__main__":

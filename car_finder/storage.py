@@ -23,6 +23,7 @@ class Listing:
     price: int | None
     mileage: int | None
     year: int | None
+    email_received_at: str | None
     exterior_color: str | None
     interior_color: str | None
     matched: bool
@@ -59,6 +60,7 @@ def init_db(conn: sqlite3.Connection) -> None:
             price INTEGER,
             mileage INTEGER,
             year INTEGER,
+            email_received_at TEXT,
             exterior_color TEXT,
             interior_color TEXT,
             matched INTEGER NOT NULL,
@@ -66,6 +68,11 @@ def init_db(conn: sqlite3.Connection) -> None:
         );
         """
     )
+    columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(listings)").fetchall()
+    }
+    if "email_received_at" not in columns:
+        conn.execute("ALTER TABLE listings ADD COLUMN email_received_at TEXT")
     conn.commit()
 
 
@@ -114,6 +121,7 @@ def save_listings(conn: sqlite3.Connection, listings: Iterable[Listing]) -> int:
             listing.price,
             listing.mileage,
             listing.year,
+            listing.email_received_at,
             listing.exterior_color,
             listing.interior_color,
             1 if listing.matched else 0,
@@ -126,8 +134,8 @@ def save_listings(conn: sqlite3.Connection, listings: Iterable[Listing]) -> int:
     conn.executemany(
         """
         INSERT OR REPLACE INTO listings (
-            url, domain, title, price, mileage, year, exterior_color, interior_color, matched, notes
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            url, domain, title, price, mileage, year, email_received_at, exterior_color, interior_color, matched, notes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         rows,
     )
@@ -138,7 +146,7 @@ def save_listings(conn: sqlite3.Connection, listings: Iterable[Listing]) -> int:
 def get_recent_matches(conn: sqlite3.Connection, limit: int = 50) -> list[sqlite3.Row]:
     return conn.execute(
         """
-        SELECT url, domain, title, price, mileage, year, exterior_color, interior_color, notes
+        SELECT url, domain, title, price, mileage, year, email_received_at, exterior_color, interior_color, notes
         FROM listings
         WHERE matched = 1
         ORDER BY rowid DESC

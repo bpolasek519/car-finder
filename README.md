@@ -34,6 +34,17 @@ python main.py run
 
 Matches are printed to stdout, and all listings are stored in `data/car_finder.db`.
 
+### 5) Preview a shortlist report
+
+Once you have listings in the database, you can render the current matches without sending any email:
+
+```bash
+python main.py report --db data/car_finder.db --html-out data/report.html
+```
+
+This prints a plain-text shortlist to stdout and writes an HTML preview file you can inspect locally.
+The report includes the listing details plus the email received timestamp for each match.
+
 ## Scheduling (twice daily)
 Below is a macOS `launchd` setup that runs at 8:00 AM and 6:00 PM.
 
